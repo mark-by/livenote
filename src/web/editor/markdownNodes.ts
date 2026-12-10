@@ -31,6 +31,7 @@ class Paragraph extends RangeValue {
 }
 const paragraph = new Paragraph();
 const documents = new WeakMap<Text, MarkdownDocument>();
+const localEdits = new WeakMap<Transaction, SourceRange>();
 
 function wikiMatches(source: string, pattern: RegExp, omitEmbeds: boolean): WikiMatch[] {
   const matches: WikiMatch[] = [];
@@ -139,6 +140,7 @@ function reparseParagraph(transaction: Transaction, previous: MarkdownDocument):
   if (!paragraphStart.test(source) || /[\r\n]/.test(source) ||
     (previous.definitions.size && source.includes('['))) return;
   const local = collectSpans(fromMarkdown(source), source);
+  localEdits.set(transaction, range);
   const shiftWiki = (span: WikiMatch, offset: number) =>
     offset ? { ...span, from: span.from + offset, to: span.to + offset } : span;
   return {
@@ -152,12 +154,13 @@ function reparseParagraph(transaction: Transaction, previous: MarkdownDocument):
   };
 }
 
-export function reuseMarkdownDocument(transaction: Transaction): void {
-  if (!transaction.docChanged || documents.has(transaction.newDoc)) return;
+export function reuseMarkdownDocument(transaction: Transaction): SourceRange | undefined {
+  if (!transaction.docChanged || documents.has(transaction.newDoc)) return localEdits.get(transaction);
   const previous = documents.get(transaction.startState.doc);
   if (!previous) return;
   const updated = reparseParagraph(transaction, previous);
   if (updated) documents.set(transaction.newDoc, updated);
+  return localEdits.get(transaction);
 }
 
 export function markdownDocument(doc: Text | string): MarkdownDocument {

@@ -80,6 +80,15 @@
 .lp-strike { text-decoration: line-through; }
 .lp-marker { color: var(--muted); }
 
+.lp-completed-task, .lp-completed-task .lp-link, .lp-html-comment {
+  color: color-mix(in oklch, var(--muted) 80%, var(--foreground));
+}
+
+.lp-task-checkbox {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
 .live-preview-editor .cm-line.lp-list-item {
   padding-inline-start: calc(var(--spacing) * 4);
 }

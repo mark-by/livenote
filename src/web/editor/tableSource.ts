@@ -6,6 +6,7 @@ interface TableLine {
   readonly to: number;
   readonly prefix: string;
   readonly cells: readonly string[];
+  readonly breakBefore: string;
 }
 
 export interface TableSource {
@@ -29,7 +30,7 @@ export type TableAction = 'column-before' | 'column-after' | 'column-delete' |
 const trimCell = (value: string): string => value.replace(/^[ \t]+|[ \t]+$/g, '');
 
 function splitCells(source: string): string[] {
-  const cells = [];
+  const cells: string[] = [];
   let start = source.startsWith('|') ? 1 : 0;
   for (let index = start; index < source.length; index++) {
     const char = source[index];
@@ -45,15 +46,19 @@ function splitCells(source: string): string[] {
   return cells;
 }
 
-export function readTable(doc: Text, node: SyntaxNode): TableSource | null {
+export function readTable(doc: Text, node: SyntaxNode, parsed: Text): TableSource | null {
   const rows: TableLine[] = [];
   let delimiter: TableLine | undefined;
   for (let child = node.firstChild; child; child = child.nextSibling) {
     if (child.name !== 'TableHeader' && child.name !== 'TableRow' && child.name !== 'TableDelimiter') continue;
-    const { from, to } = child;
+    const parsedLine = parsed.lineAt(child.from);
+    const start = doc.line(parsedLine.number).from;
+    const from = start + child.from - parsedLine.from;
+    const to = from + child.to - child.from;
     const source = doc.sliceString(from, to);
-    const prefix = doc.sliceString(doc.lineAt(from).from, from);
-    const line = { from, to, prefix, cells: splitCells(source) };
+    const prefix = doc.sliceString(start, from);
+    const breakBefore = doc.sliceString(Math.max(0, start - 2), start).endsWith('\r\n') ? '\r\n' : '\n';
+    const line = { from, to, prefix, cells: splitCells(source), breakBefore };
     if (child.name === 'TableDelimiter') delimiter = line;
     else rows.push(line);
   }
@@ -107,13 +112,13 @@ export function changeTable(
       const empty = formatRow(Array<string>(table.width).fill(''));
       const after = row === 0 ? table.delimiter : line;
       const insert = row !== 0 && action === 'row-before'
-        ? { from: line.from - line.prefix.length, insert: `${line.prefix}${empty}\n` }
-        : { from: after.to, insert: `\n${after.prefix}${empty}` };
+        ? { from: line.from - line.prefix.length, insert: `${line.prefix}${empty}${line.breakBefore}` }
+        : { from: after.to, insert: `${after.breakBefore}${after.prefix}${empty}` };
       return draft ? [editTableCell(table, draft), insert] : insert;
     }
     case 'row-delete': {
       if (row === 0) return [];
-      const remove = { from: line.from - line.prefix.length - 1, to: line.to };
+      const remove = { from: line.from - line.prefix.length - line.breakBefore.length, to: line.to };
       return draft && draft.row !== row ? [editTableCell(table, draft), remove] : remove;
     }
   }

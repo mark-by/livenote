@@ -1,18 +1,16 @@
 import { EditorState, Facet, StateEffect, StateField } from '@codemirror/state';
 import type { ChangeSpec, Range } from '@codemirror/state';
 import { isolateHistory, redo, undo } from '@codemirror/commands';
-import { syntaxTree } from '@codemirror/language';
 import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import type { DecorationSet } from '@codemirror/view';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { EditableTable } from './EditableTable';
-import { readTable } from './tableSource';
 import type { TableSource } from './tableSource';
 import { tablePageSize } from './tablePreviewSource';
 import type { TablePreviewSource } from './tablePreviewSource';
-import { markdownDocument, reuseMarkdownDocument } from './markdownNodes';
+import { reuseTableIndex, tableIndex } from './tableIndex';
 
 export const tableLinkHandler = Facet.define<(target: string) => void, ((target: string) => void) | undefined>({
   combine: values => values[0]
@@ -184,34 +182,14 @@ class TableWidget extends WidgetType {
 
 function decorations(state: EditorState, focused: boolean): DecorationSet {
   const marks: Range<Decoration>[] = [];
-  syntaxTree(state).iterate({
-    enter(node) {
-      if (node.name !== 'Table') return;
-      const active = focused && !state.readOnly && state.selection.ranges.some(selection =>
-        selection.from <= node.to && selection.to >= node.from);
-      if (!active) {
-        let header = '';
-        let delimiter = '';
-        const rows: string[] = [];
-        for (let child = node.node.firstChild; child; child = child.nextSibling) {
-          if (child.name === 'TableHeader') header = state.doc.sliceString(child.from, child.to);
-          else if (child.name === 'TableDelimiter') delimiter = state.doc.sliceString(child.from, child.to);
-          else if (child.name === 'TableRow') rows.push(state.doc.sliceString(child.from, child.to));
-        }
-        if (!header || !delimiter) return false;
-        const data = readTable(state.doc, node.node);
-        const width = data?.width ?? Math.max(1, delimiter.match(/-+/g)?.length ?? 0);
-        const definitions = markdownDocument(state.doc).definitionSource;
-        const source = { header, delimiter, rows, width, definitions };
-        const raw = state.doc.sliceString(node.from, node.to);
-        marks.push(Decoration.replace({
-          block: true,
-          widget: new TableWidget(source, node.from, node.to, raw, data, state.readOnly)
-        }).range(node.from, node.to));
-      }
-      return false;
-    }
-  });
+  for (const { from, to, preview, data } of tableIndex(state.doc)) {
+    if (focused && !state.readOnly && state.selection.ranges.some(selection =>
+      selection.from <= to && selection.to >= from)) continue;
+    marks.push(Decoration.replace({
+      block: true,
+      widget: new TableWidget(preview, from, to, state.doc.sliceString(from, to), data, state.readOnly)
+    }).range(from, to));
+  }
   return Decoration.set(marks, true);
 }
 
@@ -223,9 +201,8 @@ const tableField = StateField.define<{ readonly focused: boolean; readonly decor
       if (effect.is(focusChanged)) focused = effect.value;
     }
     if (transaction.docChanged || transaction.selection || focused !== value.focused ||
-      syntaxTree(transaction.startState) !== syntaxTree(transaction.state) ||
       transaction.startState.readOnly !== transaction.state.readOnly) {
-      reuseMarkdownDocument(transaction);
+      if (transaction.docChanged) reuseTableIndex(transaction);
       return { focused, decorations: decorations(transaction.state, focused) };
     }
     return value;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,10 +41,11 @@ function Fixture() {
   const [context,setContext]=useState(null);
   const [readOnly,setReadOnly]=useState(false);
   const editor=useRef(null);
+  window.revealLine=line=>editor.current.revealLine(line);
   return <main style={{height:'90vh'}}>
     <button onClick={()=>setVim(value=>!value)} aria-pressed={vimEnabled}>Vim</button>
     <button onClick={()=>setReadOnly(value=>!value)} aria-pressed={readOnly}>Только чтение</button>
-    <LivePreviewEditor ref={editor} source={source} onChange={setSource}
+    <LivePreviewEditor ref={editor} source={source} onChange={setSource} documentProperties={window.documentProperties}
       renderDiagram={renderDiagram} vimEnabled={vimEnabled} onVimModeChange={setVimMode} readOnly={readOnly}
       onOpenLink={target=>setOpened(value=>[...value,target])} onSelectionChange={setSelection}
       onContextMenu={setContext}/>
@@ -77,14 +78,73 @@ after(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 
-async function fixture(t, source) {
+async function fixture(t, source, options = {}) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   t.after(() => context.close());
   const page = await context.newPage();
-  await page.addInitScript(value => { window.initialSource = value; }, source);
+  await page.addInitScript(({ source, documentProperties, pauseIdle }) => {
+    window.initialSource = source;
+    window.documentProperties = documentProperties;
+    if (pauseIdle) window.requestIdleCallback = () => 1;
+  }, { source, ...options });
   await page.goto(base);
   await expect(page.getByRole('textbox', { name: 'Текст заметки' })).toBeVisible();
   return page;
+}
+
+async function tablesAt(page, line) {
+  return page.evaluate(async line => {
+    window.revealLine(line);
+    // Проверяем первый кадр после измерения нового окна, не ожидая появления grid.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const viewport = document.querySelector('.cm-scroller').getBoundingClientRect();
+    return [...document.querySelectorAll('.lp-table')].flatMap(widget => {
+      const { top, bottom } = widget.getBoundingClientRect();
+      if (top >= viewport.bottom || bottom <= viewport.top) return [];
+      return [[...widget.querySelectorAll('[role="columnheader"]')].map(cell => cell.textContent.trim())];
+    });
+  }, line);
+}
+
+test('CRLF: таблица видна без правки исходника, и правка ячейки сохраняет окончания строк', { timeout }, async t => {
+  const source = '📝 До\r\n\r\n| Имя | Число |\r\n| --- | --- |\r\n| Один | два |\r\n\r\nПосле';
+  const page = await fixture(t, source, { documentProperties: true });
+
+  assert.deepEqual(await tablesAt(page, 3), [['Имя', 'Число']]);
+  await page.getByRole('gridcell', { name: 'два' }).click();
+  const field = page.getByRole('textbox', { name: 'Содержимое ячейки' });
+  await field.fill('три');
+  await field.press('Enter');
+  assert.equal(await page.locator('[data-source]').textContent(), source.replace('два', 'три'));
+});
+
+test('Таблица появляется при прокрутке даже без фонового разбора', { timeout }, async t => {
+  const intro = 'Обычный абзац с текстом.\n\n'.repeat(500);
+  const source = `${intro}| Поздний столбец | Значение |\n| --- | --- |\n| один | два |`;
+  const page = await fixture(t, source, { pauseIdle: true });
+
+  assert.deepEqual(await tablesAt(page, 1001), [['Поздний столбец', 'Значение']]);
+  assert.equal(await page.locator('[data-source]').textContent(), source);
+});
+
+for (const [file, tables] of [
+  ['sa-method-format-standard.md', [[14, 4, 'Секция (H2)'], [42, 2, 'Ключ']]],
+  ['sa-ext-delta-template.md', [[13, 2, ''], [39, 5, 'Логика сохранения на BackEnd'],
+    [51, 5, 'Источник на BackEnd'], [71, 5, 'Jira']]],
+]) {
+  const templates = process.env.LIVENOTE_TEST_TEMPLATES;
+  test(`Таблицы исходного шаблона ${file} видны при входе в окно`,
+    { timeout, skip: templates ? false : 'Укажите каталог оригиналов в LIVENOTE_TEST_TEMPLATES' }, async t => {
+      const source = await readFile(join(templates, file), 'utf8');
+      const page = await fixture(t, source, { documentProperties: true, pauseIdle: true });
+
+      for (const [line, width, header] of tables) {
+        const visible = await tablesAt(page, line);
+        assert.ok(visible.some(columns => columns.length === width && columns.includes(header)),
+          `Строка ${line}: ожидался столбец ${JSON.stringify(header)}; видимые таблицы: ${JSON.stringify(visible)}`);
+      }
+      assert.equal(await page.locator('[data-source]').textContent(), source);
+    });
 }
 
 test('соседние спойлеры разделены компактным зазором без перехода к исходнику', { timeout }, async t => {
@@ -144,6 +204,46 @@ test('Markdown-таблица отображается как таблица, е
   await expect(page.getByRole('columnheader', { name: 'Сценарий' })).toBeVisible();
   await expect(page.getByRole('gridcell', { name: 'mid' })).toBeVisible();
   await expect(page.locator('[data-source]')).toHaveText(source);
+});
+
+test('Флажок задачи меняет один символ UTF-16, приглушает текст и поддерживает отмену', { timeout }, async t => {
+  const source = '📝 До\r\n\r\n- [X] Готово\r\n- [ ] Проверить\r\n\r\n`- [ ] пример`';
+  const page = await fixture(t, source, { documentProperties: true });
+  const note = page.getByRole('textbox', { name: 'Текст заметки' });
+  const checkbox = note.getByRole('checkbox', { name: 'Проверить' });
+  const task = note.getByText('Проверить', { exact: true });
+  await expect(note.getByRole('checkbox')).toHaveCount(2, { timeout: 1_500 });
+  await expect(note.getByRole('checkbox', { name: 'Готово' })).toBeChecked();
+  await expect(checkbox).not.toBeChecked();
+  const uncheckedColor = await task.evaluate(node => getComputedStyle(node).color);
+
+  await checkbox.press('Space');
+  await expect(checkbox).toBeChecked();
+  await expect.poll(() => page.locator('[data-source]').textContent()).toBe(source.replace('[ ] Проверить', '[x] Проверить'));
+  await expect(task).not.toHaveCSS('color', uncheckedColor);
+  await expect(checkbox).toBeFocused();
+  await checkbox.press('ControlOrMeta+z');
+  await expect(checkbox).not.toBeChecked();
+  await expect(task).toHaveCSS('color', uncheckedColor);
+  await expect.poll(() => page.locator('[data-source]').textContent()).toBe(source);
+
+  await page.getByRole('button', { name: 'Только чтение' }).click();
+  await expect(checkbox).toBeDisabled();
+});
+
+test('HTML-комментарии остаются видимым текстом, а не спойлерами', { timeout }, async t => {
+  const source = 'Абзац <!-- Встроено -->.\n\n<!--\n<details><summary>Не спойлер</summary></details>\n-->\n\n`<!-- Код -->`';
+  const page = await fixture(t, source);
+  const note = page.getByRole('textbox', { name: 'Текст заметки' });
+  const inline = note.getByText('<!-- Встроено -->', { exact: true });
+  const block = note.getByText('<details><summary>Не спойлер</summary></details>', { exact: true });
+  const code = note.getByText('<!-- Код -->', { exact: true });
+  await expect(inline).toBeVisible({ timeout: 1_500 });
+  const color = await inline.evaluate(node => getComputedStyle(node).color);
+  await expect(block).toHaveCSS('color', color);
+  await expect(code).not.toHaveCSS('color', color);
+  await expect(note.getByRole('button', { name: 'Не спойлер' })).toHaveCount(0);
+  assert.equal(await page.locator('[data-source]').textContent(), source);
 });
 
 test('Таблица не исчезает и не меняет высоту при быстром возврате вверх', { timeout }, async t => {
@@ -216,6 +316,24 @@ test('GFM-таблица сохраняет пустые ячейки, офор�
   await grid.getByRole('link', { name: 'ссылка' }).click({ modifiers: ['Meta'] });
   await expect(page.locator('[data-opened]')).toHaveText('["./note.md"]');
   await expect(page.locator('[data-source]')).toHaveText(source);
+});
+
+test('Широкая таблица доступна горизонтальной прокруткой на узком экране', { timeout }, async t => {
+  const source = '| Первая колонка | Вторая колонка | Третья колонка | Четвёртая колонка | Последняя колонка |\n| --- | --- | --- | --- | --- |\n| Первое длинное значение | Второе длинное значение | Третье длинное значение | Четвёртое длинное значение | Финальное значение |';
+  const page = await fixture(t, source);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const last = page.getByRole('gridcell', { name: 'Финальное значение' });
+  const widget = page.locator('.table__scroll-container');
+  await expect(widget).toBeVisible();
+  const dimensions = await widget.evaluate(element => ({
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+    overflowX: getComputedStyle(element).overflowX
+  }));
+  assert.ok(dimensions.scrollWidth > dimensions.clientWidth, JSON.stringify(dimensions));
+  assert.equal(dimensions.overflowX, 'auto');
+  await widget.evaluate(element => { element.scrollLeft = element.scrollWidth; });
+  await expect(last).toBeInViewport({ ratio: 1 });
 });
 
 test('Клик по соседней ячейке сохраняет предыдущую и сразу открывает новое поле', { timeout }, async t => {

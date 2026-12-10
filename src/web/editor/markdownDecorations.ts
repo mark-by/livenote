@@ -7,6 +7,7 @@ import { IterMode } from '@lezer/common';
 import type { SyntaxNodeRef } from '@lezer/common';
 import { parseEditorDiagrams } from './parseDiagrams';
 import { parseEditorLinks } from './parseLinks';
+import { decorateTask } from './taskCheckbox';
 
 class ListMarkerWidget extends WidgetType {
   constructor(readonly label: string) { super(); }
@@ -76,6 +77,11 @@ function decorations(state: EditorState): DecorationSet {
       const { from, to, name } = node;
       if (diagrams.some(range => range.from <= from && range.to >= to)) return false;
       if (wikiLinks.some(range => range.from <= from && range.to >= to)) return false;
+      if (name === 'Comment' || name === 'CommentBlock') {
+        marks.push(Decoration.mark({ class: 'lp-html-comment' }).range(from, to));
+        return false;
+      }
+      if (name === 'Task') decorateTask(state, node.node, marks);
       if (/^(ATXHeading|SetextHeading)\d$/.test(name)) {
         const level = name.slice(-1);
         const line = state.doc.lineAt(from);
@@ -103,6 +109,7 @@ function decorations(state: EditorState): DecorationSet {
         }
       }
       if (name === 'ListMark') {
+        if (node.node.nextSibling?.name === 'Task') return;
         const parent = node.node.parent;
         const label = state.doc.sliceString(from, to);
         if (parent && !active(state, parent)) marks.push(Decoration.replace({
@@ -139,6 +146,7 @@ export const markdownDecorations = StateField.define<DecorationSet>({
   create: decorations,
   update(value, transaction) {
     return transaction.docChanged || transaction.selection ||
+      transaction.startState.readOnly !== transaction.state.readOnly ||
       syntaxTree(transaction.startState) !== syntaxTree(transaction.state)
       ? decorations(transaction.state) : value;
   },
