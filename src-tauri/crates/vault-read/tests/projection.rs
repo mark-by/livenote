@@ -6,6 +6,9 @@ use vault_read::{
     VaultReadSource, VaultScan, file_version,
 };
 
+#[path = "projection/incremental.rs"]
+mod incremental;
+
 const NOTE: &str = "Folder/Note.md";
 const ASSET: &str = "Hidden/Map.drawio";
 const TARGET: &str = "Other.md";

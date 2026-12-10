@@ -1,14 +1,17 @@
 use std::collections::BTreeSet;
 
-use rustix::fs::FileType;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::disk::{Disk, file_type, same_inode};
 use crate::{
     RelativePath, VaultFileError as Error, VaultFileProblem, VaultFileProblemCode, VaultFiles,
 };
+use rustix::fs::FileType;
 
-const IGNORE_FILE: &str = ".livenoteignore";
+mod incremental;
+mod walk;
+
+pub(super) const IGNORE_FILE: &str = ".livenoteignore";
 
 /// Список видимых путей, скрытых записей и ошибок чтения каталогов.
 #[derive(Debug, Default)]
@@ -138,89 +141,19 @@ impl VaultFiles {
                 }
             }
         };
-        listing.walk(&self.disk, directory, rules.as_ref());
-        listing
-            .files
-            .sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-        listing
-            .folders
-            .sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-        listing.ignored_folders.sort();
-        listing.hidden_entries.sort();
+        listing.walk(&self.disk, (directory, None), rules.as_ref());
+        listing.sort();
         Ok(listing)
     }
 }
 
 impl VaultListing {
-    fn walk(&mut self, disk: &Disk, directory: &str, rules: Option<&IgnoreRules>) {
-        let mut pending = vec![directory.to_owned()];
-        while let Some(directory) = pending.pop() {
-            let directory_entries = match disk.entries(&directory) {
-                Ok(entries) => entries,
-                Err(error) => {
-                    self.problems.push(error.problem(&directory));
-                    continue;
-                }
-            };
-            for entry in directory_entries {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        self.problems
-                            .push(Error::errno(&directory, error).problem(&directory));
-                        break;
-                    }
-                };
-                let name = entry.file_name();
-                if matches!(name.to_bytes(), b"." | b"..") {
-                    continue;
-                }
-                let name = name.to_string_lossy();
-                let child = if directory.is_empty() {
-                    name.to_string()
-                } else {
-                    format!("{directory}/{name}")
-                };
-                if rules.is_some() && child == IGNORE_FILE {
-                    continue;
-                }
-                if rules.is_some() && matches!(name.as_ref(), ".git" | ".livenote") {
-                    self.hidden_entries.push(child);
-                    continue;
-                }
-                let Ok(path) = RelativePath::new(&child) else {
-                    self.problems
-                        .push(Error::unsafe_path(&child).problem(&child));
-                    continue;
-                };
-                if entry.file_name().to_str().is_err() {
-                    self.problems.push(VaultFileProblem {
-                        path: child,
-                        code: VaultFileProblemCode::UnreadableFile,
-                        message: "Имя файла не является строкой UTF-8".into(),
-                    });
-                    continue;
-                }
-                match disk.stat(&path) {
-                    Ok(Some(stat)) => match file_type(&stat) {
-                        FileType::Directory
-                            if rules.is_some_and(|rules| rules.matching_parent(&child, true)) =>
-                        {
-                            self.ignored_folders.push(child.clone());
-                            self.hidden_entries.push(child);
-                        }
-                        FileType::Directory => {
-                            self.folders.push(child.clone());
-                            pending.push(child);
-                        }
-                        FileType::RegularFile => self.files.push(child),
-                        // Специальные файлы не входят в проекцию.
-                        _ => {}
-                    },
-                    Ok(None) => {}
-                    Err(error) => self.problems.push(error.problem(&child)),
-                }
-            }
-        }
+    fn sort(&mut self) {
+        self.files
+            .sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        self.folders
+            .sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        self.ignored_folders.sort();
+        self.hidden_entries.sort();
     }
 }

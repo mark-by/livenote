@@ -11,7 +11,7 @@ use tempfile::tempdir;
 use tokio::{runtime::Handle, sync::oneshot, time::timeout};
 use vault_files::VaultFiles;
 
-use crate::{Output, Scope, Service};
+use crate::{Output, Scope, Service, Subscription};
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -21,12 +21,17 @@ struct ScanPause {
     resume: mpsc::Receiver<()>,
 }
 
-static SCAN_PAUSE: Mutex<Option<ScanPause>> = Mutex::new(None);
+#[path = "registry/open_tests.rs"]
+mod open_tests;
+
+static SCAN_PAUSE: Mutex<Vec<ScanPause>> = Mutex::new(Vec::new());
 
 pub(super) fn pause_before_scan(root: &Path) {
     let pause = {
         let mut slot = SCAN_PAUSE.lock().unwrap_or_else(|error| panic!("{error}"));
-        slot.take_if(|pause| pause.root == root)
+        slot.iter()
+            .position(|pause| pause.root == root)
+            .map(|index| slot.swap_remove(index))
     };
     if let Some(pause) = pause {
         // Если тест прерван, закрытие канала освобождает поток открытия.
@@ -44,6 +49,66 @@ async fn service(root: &Path) -> Service {
     Service::open(root, diagrams, "default".to_owned())
         .await
         .unwrap_or_else(|error| panic!("{error}"))
+}
+
+async fn assert_external_events(subscription: &mut Subscription, expected: &[(&str, &str)]) {
+    timeout(DEADLINE, async {
+        for &(name, path) in expected {
+            let event = subscription
+                .recv()
+                .await
+                .unwrap_or_else(|| panic!("Подписка закрылась перед {name} {path}"));
+            assert_eq!(event.get("event").and_then(Value::as_str), Some(name));
+            assert_eq!(event.get("pageId").and_then(Value::as_str), Some(path));
+            assert_eq!(
+                event.get("origin").and_then(Value::as_str),
+                Some("external")
+            );
+        }
+    })
+    .await
+    .unwrap_or_else(|error| panic!("Не получены события {expected:?}: {error}"));
+}
+
+#[tokio::test]
+async fn registry_delivers_external_create_edit_move_and_delete_in_order() {
+    let vault = tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let root = vault.path();
+    let service = service(root).await;
+    let mut subscription = service
+        .subscribe(None)
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    for (source, event) in [
+        ("# New", "page.created"),
+        ("# Edited again", "page.updated"),
+    ] {
+        fs::write(root.join("Note.md"), source).unwrap_or_else(|error| panic!("{error}"));
+        assert_external_events(
+            &mut subscription,
+            &[(event, "Note.md"), ("vault.updated", "")],
+        )
+        .await;
+    }
+
+    fs::rename(root.join("Note.md"), root.join("Renamed.md"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_external_events(
+        &mut subscription,
+        &[
+            ("page.created", "Renamed.md"),
+            ("page.deleted", "Note.md"),
+            ("vault.updated", ""),
+        ],
+    )
+    .await;
+
+    fs::remove_file(root.join("Renamed.md")).unwrap_or_else(|error| panic!("{error}"));
+    assert_external_events(
+        &mut subscription,
+        &[("page.deleted", "Renamed.md"), ("vault.updated", "")],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -97,7 +162,10 @@ async fn registry_reads_startup_vault_while_selected_vault_open_is_paused() {
         reached,
         resume,
     };
-    *SCAN_PAUSE.lock().unwrap_or_else(|error| panic!("{error}")) = Some(pause);
+    SCAN_PAUSE
+        .lock()
+        .unwrap_or_else(|error| panic!("{error}"))
+        .push(pause);
     let opening_service = Arc::clone(&service);
     let opening = tokio::spawn(async move { opening_service.open_selected(root).await });
     timeout(DEADLINE, scanning)

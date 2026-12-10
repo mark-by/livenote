@@ -11,6 +11,7 @@ mod publication;
 mod transaction;
 #[cfg(test)]
 mod transaction_tests;
+mod watcher;
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -19,6 +20,7 @@ pub use error::{VaultFileError, VaultFileProblem, VaultFileProblemCode};
 pub use journal::StagedTimes;
 pub use listing::VaultListing;
 pub use path::{DirectoryChange, FileWrite, PathRename, RelativePath};
+pub use watcher::{VaultChanges, VaultWatcher};
 
 use disk::Disk;
 use lock::WriterLock;
@@ -68,6 +70,14 @@ impl VaultFiles {
     #[must_use]
     pub fn root(&self) -> &Path {
         self.disk.root()
+    }
+
+    /// Проверяет, что открытый каталог по-прежнему находится по пути хранилища.
+    ///
+    /// # Errors
+    /// Возвращает ошибку, если корень недоступен или заменён.
+    pub fn check_root(&self) -> Result<(), VaultFileError> {
+        self.disk.check_root()
     }
 
     /// Возвращает проблемы транзакций, которые требуют ручного восстановления.

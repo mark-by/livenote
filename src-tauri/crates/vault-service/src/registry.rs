@@ -2,7 +2,6 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -13,13 +12,14 @@ use tokio::{
 };
 use vault_read::vault_id_for_root;
 
-use crate::{ApiError, Scope, events, state::State};
+use crate::{ApiError, Scope, state::State};
+
+mod background;
+pub use background::watch;
 
 #[cfg(test)]
 #[path = "registry_tests.rs"]
 mod tests;
-
-const GRACE: Duration = Duration::from_secs(30);
 
 pub struct Registry {
     entries: Mutex<Entries>,
@@ -226,51 +226,4 @@ pub fn canonicalize(path: &Path, pinned: bool) -> Result<PathBuf, ApiError> {
         return Err(ApiError::invalid("Vault должен быть каталогом"));
     }
     Ok(root)
-}
-
-pub fn watch(registry: &Arc<Registry>) -> tokio::task::AbortHandle {
-    let registry = Arc::downgrade(registry);
-    tokio::spawn(async move {
-        let period = Duration::from_secs(1);
-        let start = Instant::now() + period;
-        let mut ticks = tokio::time::interval_at(start, period);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            ticks.tick().await;
-            let Some(registry) = registry.upgrade() else {
-                break;
-            };
-            let result = blocking(move || {
-                let watch = {
-                    let mut state = registry.entries.lock().map_err(ApiError::internal)?;
-                    let entries = &mut state.opened;
-                    entries.retain(|entry| {
-                        entry.pinned
-                            || entry.events.receiver_count() > 0
-                            || Arc::strong_count(entry) > 1
-                            || entry
-                                .idle_since
-                                .lock()
-                                .is_ok_and(|idle| idle.elapsed() < GRACE)
-                    });
-                    entries
-                        .iter()
-                        .filter(|entry| entry.events.receiver_count() > 0)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                };
-                for entry in watch {
-                    if entry.access(|state| state.refresh(true)).is_err() {
-                        events::publish(&entry.events, events::event("vault.updated", "", 0));
-                    }
-                }
-                Ok(())
-            })
-            .await;
-            if result.is_err() {
-                break;
-            }
-        }
-    })
-    .abort_handle()
 }

@@ -1,14 +1,18 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use crate::{
-    DocumentInput, FileFailure, FileTimes, ParsedDocument, ProblemCode, SearchError, VaultIndex,
-    VaultProblem, VaultReadSource, VaultSearchHit, VaultSnapshot,
+    FileTimes, ParsedDocument, SearchError, VaultIndex, VaultProblem, VaultReadSource,
+    VaultSearchHit, VaultSnapshot,
     links::populate,
     observations::{Observation, Observations, ScannedTree, StagedFile, VaultScan},
-    openable,
-    record::{FileRecord, FileText, Records},
+    record::{FileRecord, Records},
     snapshot,
 };
+
+mod page;
 
 #[derive(Debug)]
 struct Entry {
@@ -90,7 +94,25 @@ impl VaultProjection {
 
     /// Применяет подтверждённый результат сканирования, затем обновляет кэш.
     pub fn reconcile(&mut self, scan: VaultScan<'_>, files: &impl VaultReadSource) {
-        let records = self.project(scan, files, &[], |_| FileTimes::default());
+        self.reconcile_with_dirty(scan, (files, None));
+    }
+
+    /// Повторно использует подтверждённые записи вне сверенных поддеревьев.
+    pub fn reconcile_dirty(
+        &mut self,
+        scan: VaultScan<'_>,
+        files: &impl VaultReadSource,
+        dirty: &BTreeSet<String>,
+    ) {
+        self.reconcile_with_dirty(scan, (files, Some(dirty)));
+    }
+
+    fn reconcile_with_dirty(
+        &mut self,
+        scan: VaultScan<'_>,
+        source: (&impl VaultReadSource, Option<&BTreeSet<String>>),
+    ) {
+        let records = self.project(scan, source, &[], |_| FileTimes::default());
         if let Some(index) = &mut self.index {
             let visible_records = self
                 .paths
@@ -125,17 +147,17 @@ impl VaultProjection {
         staged: &[StagedFile<'_>],
         times: impl Fn(&str) -> FileTimes,
     ) {
-        self.project(scan, files, staged, times);
+        self.project(scan, (files, None), staged, times);
     }
 
     fn project(
         &mut self,
         scan: VaultScan<'_>,
-        files: &impl VaultReadSource,
+        source: (&impl VaultReadSource, Option<&BTreeSet<String>>),
         staged: &[StagedFile<'_>],
         times: impl Fn(&str) -> FileTimes,
     ) -> Records {
-        let mut observations = Observations::new(scan, files, &self.records);
+        let mut observations = Observations::new(scan, source, &self.records);
         let ScannedTree {
             paths,
             folders,
@@ -148,84 +170,17 @@ impl VaultProjection {
         let mut pages = Vec::new();
         let mut graph_changed = self.paths != paths;
         for path in &paths {
-            if !openable(path) || observations.is_quarantined(path) {
+            let Some(page::ProjectedPage {
+                entry,
+                parsed,
+                graph_changed: page_changed,
+            }) = self.project_page((path, pages.len()), &mut observations, &mut problems)
+            else {
                 continue;
-            }
-            let Ok(file) = observations.file(path) else {
-                continue;
             };
-            let (source, syntax) = match &file.text {
-                FileText::Document { source, syntax } => (source, syntax),
-                FileText::Conflict { .. } => {
-                    problems.push(VaultProblem::document(
-                        ProblemCode::GitConflict,
-                        path,
-                        "Обнаружен конфликт Git",
-                    ));
-                    continue;
-                }
-                FileText::Invalid { problem } => {
-                    problems.push(problem.clone());
-                    continue;
-                }
-                FileText::Binary => continue,
-            };
-            let mut assets = HashMap::new();
-            for embed in syntax.spans.iter().filter_map(|span| span.embed.as_ref()) {
-                assets
-                    .entry(embed.path.clone())
-                    .or_insert_with(|| observations.file(&embed.path));
-            }
-            let old = self
-                .entries
-                .get(path)
-                .and_then(|entry| self.pages.get(entry.position).map(|page| (entry, page)));
-            let parsed = if let Some((_, page)) =
-                old.filter(|(entry, _)| Arc::ptr_eq(&file, &entry.file) && assets == entry.assets)
-            {
-                Arc::clone(page)
-            } else {
-                let input = DocumentInput {
-                    path,
-                    source,
-                    times: file.times(),
-                };
-                let mut page = ParsedDocument::materialize(
-                    input,
-                    Arc::clone(syntax),
-                    |asset_path| match assets.get(asset_path) {
-                        Some(Ok(record)) => record.asset().map_err(|code| FileFailure {
-                            code,
-                            message: String::new(),
-                        }),
-                        Some(Err(failure)) => Err(failure.clone()),
-                        None => Err(FileFailure {
-                            code: ProblemCode::UnreadableFile,
-                            message: String::new(),
-                        }),
-                    },
-                );
-                if let Some((_, previous)) =
-                    old.filter(|(_, previous)| previous.same_graph_input(&page))
-                {
-                    page.set_graph(
-                        previous.links().to_vec(),
-                        previous.document().backlinks.clone(),
-                    );
-                } else {
-                    graph_changed = true;
-                }
-                Arc::new(page)
-            };
+            graph_changed |= page_changed;
             problems.extend_from_slice(parsed.problems());
-            entries.insert(
-                path.clone(),
-                Entry {
-                    position: pages.len(),
-                    file,
-                    assets,
-                },
-            );
+            entries.insert(path.clone(), entry);
             pages.push(parsed);
         }
         if graph_changed || self.entries.len() != entries.len() {

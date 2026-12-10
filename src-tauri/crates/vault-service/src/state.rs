@@ -1,11 +1,11 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
-use vault_files::{RelativePath, VaultFiles, VaultListing};
+use vault_files::{RelativePath, VaultChanges, VaultFiles, VaultListing, VaultWatcher};
 use vault_read::{
     ParsedDocument, VaultDocument, VaultIndex, VaultProjection, VaultSnapshot, openable,
 };
@@ -24,6 +24,7 @@ pub struct State {
     pub(crate) name: String,
     pub(crate) events: broadcast::Sender<Value>,
     pub(crate) renders: HashMap<String, BTreeMap<String, Rendered>>,
+    watcher: VaultWatcher,
 }
 
 impl State {
@@ -43,6 +44,7 @@ impl State {
             ))
         });
         let mut state = Self {
+            watcher: VaultWatcher::new(files.root()),
             files,
             listing: VaultListing::default(),
             projection,
@@ -55,9 +57,43 @@ impl State {
     }
 
     pub(crate) fn refresh(&mut self, external: bool) -> Result<(), ApiError> {
+        // Полная сверка покрывает события, полученные до обхода, но не во время него.
+        drop(self.watcher.take());
+        self.refresh_full(external)
+            .inspect_err(|_| self.watcher.retry())
+    }
+
+    fn refresh_full(&mut self, external: bool) -> Result<(), ApiError> {
+        self.listing = self.files.list()?;
+        self.reconcile(external, None);
+        Ok(())
+    }
+
+    pub(crate) fn refresh_watched(&mut self) -> Result<(), ApiError> {
+        let result = match self.watcher.take() {
+            VaultChanges::Paths(paths) if paths.is_empty() => {
+                self.files.check_root().map_err(ApiError::from)
+            }
+            VaultChanges::Paths(paths) => {
+                if let Ok(Some(roots)) = self.files.update_listing(&mut self.listing, &paths) {
+                    self.reconcile(true, Some(&roots));
+                    return Ok(());
+                }
+                self.refresh_full(true)
+            }
+            VaultChanges::Rescan | VaultChanges::Unavailable => self.refresh_full(true),
+        };
+        result.inspect_err(|_| self.watcher.retry())
+    }
+
+    fn reconcile(&mut self, external: bool, dirty: Option<&BTreeSet<String>>) {
         let before = external.then(|| self.revisions());
-        let listing = self.files.list()?;
-        let problems = listing.problems.iter().map(problem).collect::<Vec<_>>();
+        let problems = self
+            .listing
+            .problems
+            .iter()
+            .map(problem)
+            .collect::<Vec<_>>();
         let recovery = self
             .files
             .recovery_problems()
@@ -65,29 +101,35 @@ impl State {
             .map(problem)
             .collect::<Vec<_>>();
         let tree_before = self.projection.tree_version().to_owned();
-        let scan = scan(&listing, (&problems, &recovery));
-        self.projection.reconcile(scan, &Source(&self.files));
-        self.listing = listing;
+        let scan = scan(&self.listing, (&problems, &recovery));
+        let source = Source(&self.files);
+        match dirty {
+            Some(roots) => self.projection.reconcile_dirty(scan, &source, roots),
+            None => self.projection.reconcile(scan, &source),
+        }
         if let Some(before) = before {
-            let after = self.revisions();
-            for (path, revision) in &after {
-                let name = match before.get(path) {
-                    Some(old) if old == revision => continue,
-                    Some(_) => "page.updated",
-                    None => "page.created",
-                };
-                self.emit_external(name, path, *revision);
-            }
-            for (path, revision) in before {
-                if !after.contains_key(&path) {
-                    self.emit_external("page.deleted", &path, revision);
-                }
-            }
+            self.emit_changes(before);
             if self.projection.tree_version() != tree_before {
                 self.emit_external("vault.updated", "", 0);
             }
         }
-        Ok(())
+    }
+
+    fn emit_changes(&self, before: BTreeMap<String, u64>) {
+        let after = self.revisions();
+        for (path, revision) in &after {
+            let name = match before.get(path) {
+                Some(old) if old == revision => continue,
+                Some(_) => "page.updated",
+                None => "page.created",
+            };
+            self.emit_external(name, path, *revision);
+        }
+        for (path, revision) in before {
+            if !after.contains_key(&path) {
+                self.emit_external("page.deleted", &path, revision);
+            }
+        }
     }
 
     pub(crate) fn revisions(&self) -> BTreeMap<String, u64> {
