@@ -10,6 +10,10 @@ use livenote_vault_service::{Output, Scope, Service};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
+#[path = "service/projection.rs"]
+mod projection;
+#[path = "service/watch.rs"]
+mod watch;
 #[path = "service/writes.rs"]
 mod writes;
 

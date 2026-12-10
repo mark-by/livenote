@@ -12,7 +12,7 @@ use crate::{
     agent_documents::VaultRef,
     args,
     diagram::Validator,
-    operations::immediate,
+    operations,
     registry::{Entry, Registry, blocking, canonicalize, watch},
     state::State,
 };
@@ -130,15 +130,28 @@ impl Service {
                 .await
             }
             "check_diagram" | "export_png" => {
-                let args = decode(arguments)?;
-                let check = access(entry, |state| state.diagram(args)).await?;
-                self.validator.check(check, operation == "export_png").await
+                self.check_diagram(entry, arguments, operation == "export_png")
+                    .await
             }
             _ => {
                 let operation = operation.to_owned();
-                access(entry, move |state| immediate(state, &operation, arguments)).await
+                blocking(move || {
+                    entry.access(|state| operations::run(state, &operation, arguments))
+                })
+                .await
             }
         }
+    }
+
+    async fn check_diagram(
+        &self,
+        entry: Arc<Entry>,
+        arguments: Value,
+        export: bool,
+    ) -> Result<Output, ApiError> {
+        let args = decode(arguments)?;
+        let check = access(entry, |state| state.diagram(args)).await?;
+        self.validator.check(check, export).await
     }
 
     fn entry_for_call(&self, arguments: &Value, scope: Scope<'_>) -> Result<Arc<Entry>, ApiError> {
@@ -164,13 +177,15 @@ pub async fn access<T: Send + 'static>(
     entry: Arc<Entry>,
     action: impl FnOnce(&mut State) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
-    blocking(move || {
-        entry.access(|state| {
-            state.refresh(true)?;
-            action(state)
-        })
-    })
-    .await
+    blocking(move || entry.access(|state| after_refresh(state, action))).await
+}
+
+pub fn after_refresh<T>(
+    state: &mut State,
+    action: impl FnOnce(&mut State) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    state.refresh(true)?;
+    action(state)
 }
 
 pub fn decode<T: DeserializeOwned>(args: Value) -> Result<T, ApiError> {

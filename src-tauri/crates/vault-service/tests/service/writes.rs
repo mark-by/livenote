@@ -1,6 +1,108 @@
 use super::{Scope, call, document, field, fs, json, service, tempdir};
 
 #[tokio::test]
+async fn move_document_rejects_a_wrong_version_even_with_the_current_revision()
+-> std::io::Result<()> {
+    let root = tempdir()?;
+    let file = root.path().join("Doc.md");
+    fs::write(&file, "original")?;
+    let service = service(root.path()).await;
+    let current = document(&service, "Doc.md").await;
+
+    let result = service
+        .call(
+            "move_document",
+            json!({
+                "from": "Doc.md", "to": "Destination.md",
+                "expected_revision": field(&current, "/page/revision"),
+                "expected_version": vault_read::file_version(b"another version"),
+            }),
+            Scope::Default,
+        )
+        .await;
+
+    assert!(matches!(result, Err(error) if (error.status, error.code) == (409, "conflict")));
+    assert_eq!(fs::read(file)?, b"original");
+    assert!(!root.path().join("Destination.md").try_exists()?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn move_document_rejects_a_version_invalidated_on_disk() -> std::io::Result<()> {
+    let root = tempdir()?;
+    let path = "Doc.md";
+    let file = root.path().join(path);
+    fs::write(&file, "original")?;
+    let service = service(root.path()).await;
+    let current = document(&service, path).await;
+    fs::write(&file, "external")?;
+
+    let result = service
+        .call(
+            "move_document",
+            json!({
+                "from": path, "to": "Destination.md",
+                "expected_revision": field(&current, "/page/revision"),
+                "expected_version": field(&current, "/version"),
+            }),
+            Scope::Default,
+        )
+        .await;
+    assert!(matches!(result, Err(error) if (error.status, error.code) == (409, "conflict")));
+    assert_eq!(fs::read(file)?, b"external");
+    assert!(!root.path().join("Destination.md").try_exists()?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn metadata_patch_rejects_aliases_without_renaming_the_document() -> std::io::Result<()> {
+    let root = tempdir()?;
+    let path = "Doc.md";
+    fs::write(root.path().join(path), "original")?;
+    let service = service(root.path()).await;
+    let current = document(&service, path).await;
+
+    let result = service
+        .call(
+            "patch_metadata",
+            json!({
+                "path": path, "title": "Renamed", "aliases": ["Alias"],
+                "expected_revision": field(&current, "/page/revision"),
+                "expected_version": field(&current, "/version"),
+            }),
+            Scope::Default,
+        )
+        .await;
+    assert!(matches!(result, Err(error) if (error.status, error.code) == (400, "invalid_request")));
+    assert_eq!(fs::read(root.path().join(path))?, b"original");
+    Ok(())
+}
+
+#[tokio::test]
+async fn title_only_metadata_patch_returns_the_renamed_document() -> std::io::Result<()> {
+    let root = tempdir()?;
+    let path = "Doc.md";
+    fs::write(root.path().join(path), "original")?;
+    let service = service(root.path()).await;
+    let current = document(&service, path).await;
+
+    let renamed = call(
+        &service,
+        "patch_metadata",
+        json!({
+            "path": path, "title": "Renamed",
+            "expected_revision": field(&current, "/page/revision"),
+            "expected_version": field(&current, "/version"),
+        }),
+    )
+    .await;
+    assert_eq!(field(&renamed, "/path"), "Renamed.md");
+    assert_eq!(field(&renamed, "/source"), "original");
+    assert!(!root.path().join(path).try_exists()?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn retry_replays_the_typescript_receipt_before_checking_document_revision() {
     // Arrange: хранилище содержит квитанцию прежнего сервера и более новую редакцию заметки.
     let root = tempdir().unwrap_or_else(|error| panic!("{error}"));
