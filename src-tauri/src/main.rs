@@ -19,6 +19,84 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(target_os = "macos")]
+const OPEN_FOLDER: &str = "livenote-open-folder";
+
+#[cfg(target_os = "macos")]
+fn desktop_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
+
+    let menu = Menu::default(app)?;
+    let open = MenuItem::with_id(app, OPEN_FOLDER, "Открыть папку", true, Some("Cmd+O"))?;
+    for item in menu.items()? {
+        if let MenuItemKind::Submenu(file) = item
+            && file.text()? == "File"
+        {
+            file.prepend_items(&[&open, &PredefinedMenuItem::separator(app)?])?;
+            return Ok(menu);
+        }
+    }
+    menu.insert(&Submenu::with_items(app, "File", true, &[&open])?, 1)?;
+    Ok(menu)
+}
+
+#[cfg(target_os = "macos")]
+fn register_vault_menu(
+    app: &AppHandle,
+    service: std::sync::Weak<livenote_vault_service::Service>,
+    picker: vault::Picker,
+) {
+    app.on_menu_event(move |app, event| {
+        if event.id() != OPEN_FOLDER {
+            return;
+        }
+        let Some(service) = service.upgrade() else {
+            return;
+        };
+        let Some(window) = app
+            .webview_windows()
+            .into_values()
+            .find(|window| window.is_focused().unwrap_or(false))
+            .or_else(|| app.get_webview_window("main"))
+        else {
+            return;
+        };
+        let app = app.clone();
+        let picker = picker.clone();
+        drop(tauri::async_runtime::spawn(async move {
+            if let Err(error) = open_folder_in_window(&app, &window, &picker, &service).await {
+                app.dialog()
+                    .message(error.to_string())
+                    .title("LiveNote")
+                    .kind(MessageDialogKind::Error)
+                    .show(|_| {});
+            }
+        }));
+    });
+}
+
+#[cfg(target_os = "macos")]
+async fn open_folder_in_window(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    picker: &vault::Picker,
+    service: &livenote_vault_service::Service,
+) -> Result<()> {
+    let mut url = tauri::Url::parse(&format!(
+        "http://127.0.0.1:{}/livenote-{}.html",
+        server::PORT,
+        app.package_info().version
+    ))?;
+    if let Some(vault) = picker.open(app, service).await? {
+        let id = vault["id"]
+            .as_str()
+            .context("Сервис не вернул идентификатор хранилища")?;
+        url.query_pairs_mut().append_pair("vault_id", id);
+        window.navigate(url)?;
+    }
+    Ok(())
+}
+
 async fn run_desktop(app: &AppHandle, shutdown: &CancellationToken) -> Result<()> {
     let config_dir = app.path().app_config_dir()?;
     let Some(_instance) = vault::lock_instance(&config_dir)? else {
@@ -46,6 +124,8 @@ fn launch() -> Result<()> {
     let worker_shutdown = shutdown.clone();
     let worker_exit_ready = Arc::clone(&exit_ready);
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(desktop_menu);
     #[cfg(all(not(debug_assertions), any(target_os = "macos", target_os = "linux")))]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     let app = builder

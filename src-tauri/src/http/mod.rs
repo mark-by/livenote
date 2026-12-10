@@ -24,12 +24,13 @@ use axum::{
 use livenote_vault_service::{ApiError, Service};
 use serde_json::{Value, json};
 use tauri::AppHandle;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 const JSON_LIMIT: usize = 10 * 1024 * 1024;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 use crate::agent::AgentRuntime;
+use crate::vault::{self, OpenError, Picker};
 
 #[derive(Clone)]
 pub(super) struct HttpState {
@@ -52,7 +53,10 @@ impl HttpState {
         theme: String,
         agent: AgentRuntime,
     ) -> Self {
-        Self {
+        if let Err(error) = vault::remember_startup(&app) {
+            eprintln!("{error}");
+        }
+        let state = Self {
             service: Arc::new(service),
             shutdown,
             app: Some(app),
@@ -60,6 +64,18 @@ impl HttpState {
             theme: theme.into(),
             picker: Arc::new(Semaphore::new(1)),
             agent,
+        };
+        #[cfg(target_os = "macos")]
+        if let Some(app) = &state.app {
+            crate::register_vault_menu(app, Arc::downgrade(&state.service), state.picker());
+        }
+        state
+    }
+
+    fn picker(&self) -> Picker {
+        Picker {
+            gate: Arc::clone(&self.picker),
+            shutdown: self.shutdown.clone(),
         }
     }
 }
@@ -128,14 +144,12 @@ async fn open_vault(
     if !parsed.is_ok_and(|Json(value)| value.as_object().is_some_and(|object| object.is_empty())) {
         return bad_request("Требуется пустой JSON-объект");
     }
-    let path = match pick_folder(&state, "Выберите папку для LiveNote").await {
-        Ok(Some(path)) => path,
-        Ok(None) => return Json(json!({ "vault": null })).into_response(),
-        Err(response) => return response,
+    let Some(app) = &state.app else {
+        return picker_error(OpenError::Unavailable);
     };
-    match state.service.open_selected(path).await {
+    match state.picker().open(app, &state.service).await {
         Ok(vault) => Json(json!({ "vault": vault })).into_response(),
-        Err(error) => api_error(error),
+        Err(error) => picker_error(error),
     }
 }
 
@@ -143,53 +157,28 @@ async fn pick_folder(
     state: &HttpState,
     title: &str,
 ) -> Result<Option<std::path::PathBuf>, Response> {
-    use tauri_plugin_dialog::DialogExt;
-    if state.shutdown.is_cancelled() {
-        return Err(closing());
-    }
     let Some(app) = &state.app else {
-        return Err(security::reject(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "folder_picker_unavailable",
-            "Системный диалог недоступен",
-        ));
+        return Err(picker_error(OpenError::Unavailable));
     };
-    let Ok(permit) = state.picker.clone().try_acquire_owned() else {
-        return Err(security::reject(
-            StatusCode::CONFLICT,
-            "folder_picker_busy",
-            "Диалог выбора каталога уже открыт",
-        ));
+    state
+        .picker()
+        .pick(app, title)
+        .await
+        .map(|selection| selection.map(|(path, _permit)| path))
+        .map_err(picker_error)
+}
+
+fn picker_error(error: OpenError) -> Response {
+    let message = error.to_string();
+    let (status, code) = match error {
+        OpenError::Closing => return closing(),
+        OpenError::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "folder_picker_unavailable"),
+        OpenError::Busy => (StatusCode::CONFLICT, "folder_picker_busy"),
+        OpenError::InvalidPath => (StatusCode::BAD_REQUEST, "invalid_request"),
+        OpenError::Config(_) => (StatusCode::INTERNAL_SERVER_ERROR, "vault_config"),
+        OpenError::Service(error) => return api_error(error),
     };
-    let (selected, wait) = oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title(title)
-        .pick_folder(move |folder| {
-            drop(permit);
-            drop(selected.send(folder));
-        });
-    let folder = tokio::select! {
-        biased;
-        () = state.shutdown.cancelled() => return Err(closing()),
-        selection = wait => match selection {
-            Ok(selection) => selection,
-            Err(_) => {
-                return Err(security::reject(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "folder_picker_unavailable",
-                    "Системный диалог недоступен",
-                ));
-            }
-        },
-    };
-    folder
-        .map(|folder| {
-            folder
-                .into_path()
-                .map_err(|_| bad_request("Системный диалог не вернул путь к папке"))
-        })
-        .transpose()
+    security::reject(status, code, message)
 }
 
 pub(super) fn bad_request(message: impl Into<String>) -> Response {
@@ -200,7 +189,7 @@ fn closing() -> Response {
     security::reject(
         StatusCode::SERVICE_UNAVAILABLE,
         "server_closing",
-        "LiveNote завершает работу",
+        OpenError::Closing.to_string(),
     )
 }
 
