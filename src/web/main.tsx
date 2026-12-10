@@ -8,7 +8,7 @@ import './heroui.css';
 import './styles.css';
 import './vault.css';
 
-if (import.meta.env.DEV) {
+if (import.meta.env.DEV && import.meta.env.VITE_REACT_TOOLS === 'true') {
   void import('react-grab');
   void import('react-scan');
 }
