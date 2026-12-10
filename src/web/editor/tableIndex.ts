@@ -1,8 +1,6 @@
-import { markdownLanguage } from '@codemirror/lang-markdown';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { Text } from '@codemirror/state';
-import type { Transaction } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
-import { markdownDocument, reuseMarkdownDocument } from './markdownNodes';
 import { readTable } from './tableSource';
 import type { TableSource } from './tableSource';
 import type { TablePreviewSource } from './tablePreviewSource';
@@ -10,30 +8,24 @@ import type { TablePreviewSource } from './tablePreviewSource';
 export interface IndexedTable {
   readonly from: number;
   readonly to: number;
-  readonly preview: TablePreviewSource;
+  readonly preview: Omit<TablePreviewSource, 'definitions'>;
   readonly data: TableSource | null;
 }
 
-const indexes = new WeakMap<Text, readonly IndexedTable[]>();
+// Lezer определяет только границы таблиц. Inline-разметку для общего
+// индекса разбирает mdast; виджет получает неизменённый текст ячеек.
+const tableParser = markdown({
+  base: markdownLanguage,
+  extensions: {
+    parseInline: [{ name: 'TableIndexText', before: 'Escape', parse: context => context.end }]
+  }
+}).language.parser;
 
-function shiftTable(table: IndexedTable, delta: number): IndexedTable {
+export function shiftTable(table: IndexedTable, delta: number): IndexedTable {
   const { data } = table;
   const shift = <T extends { from: number; to: number }>(range: T): T =>
     ({ ...range, from: range.from + delta, to: range.to + delta });
   return { ...shift(table), data: data && { ...data, rows: data.rows.map(shift), delimiter: shift(data.delimiter) } };
-}
-
-export function reuseTableIndex(transaction: Transaction): void {
-  const paragraph = reuseMarkdownDocument(transaction);
-  const previous = indexes.get(transaction.startState.doc);
-  if (!paragraph || !previous) return;
-  const delta = transaction.newDoc.length - transaction.startState.doc.length;
-  const { from, to } = paragraph;
-  // Изменение HTML может открыть блок, который поглотит следующие таблицы.
-  if (transaction.startState.doc.sliceString(from, to).includes('<') ||
-    transaction.newDoc.sliceString(from, to + delta).includes('<')) return;
-  indexes.set(transaction.newDoc, delta ? previous.map(table =>
-    table.from >= to ? shiftTable(table, delta) : table) : previous);
 }
 
 function indexTable(doc: Text, parsed: Text, node: SyntaxNode): IndexedTable | null {
@@ -52,31 +44,32 @@ function indexTable(doc: Text, parsed: Text, node: SyntaxNode): IndexedTable | n
       header: parsed.sliceString(header.from, header.to),
       delimiter,
       rows: node.getChildren('TableRow').map(row => parsed.sliceString(row.from, row.to)),
-      width: data?.width ?? Math.max(1, delimiter.match(/-+/g)?.length ?? 0),
-      definitions: markdownDocument(doc).definitionSource
+      width: data?.width ?? Math.max(1, delimiter.match(/-+/g)?.length ?? 0)
     }
   };
 }
 
-export function tableIndex(doc: Text): readonly IndexedTable[] {
-  const cached = indexes.get(doc);
-  if (cached) return cached;
-  const tables: IndexedTable[] = [];
-  const raw = doc.toString();
+export function readTables(doc: Text, raw: string): readonly IndexedTable[] {
+  // В разделителе Lezer обязательно есть и дефис, и вертикальная черта.
+  if (!/^(?=[^\n]*-)[^\n]*\|/m.test(raw)) return [];
+  // После последней черты новая таблица невозможна, но её строки могут
+  // продолжаться до пустой строки даже без черт.
+  const blankLine = /\n[ \t]*\r?\n/g;
+  blankLine.lastIndex = raw.lastIndexOf('|');
+  const end = blankLine.exec(raw);
+  const prefix = end ? raw.slice(0, blankLine.lastIndex) : raw;
   // Блочные декорации нужны до измерения окна. Lezer разбирает LF,
   // а диапазоны таблиц относятся к неизменённому исходнику редактора.
-  if (raw.includes('|')) {
-    const source = raw.replace(/\r\n/g, '\n');
-    const parsed = source === raw ? doc : Text.of(source.split('\n'));
-    markdownLanguage.parser.parse(source).iterate({
-      enter(node) {
-        if (node.name !== 'Table') return;
-        const table = indexTable(doc, parsed, node.node);
-        if (table) tables.push(table);
-        return false;
-      }
-    });
-  }
-  indexes.set(doc, tables);
+  const source = prefix.replace(/\r\n/g, '\n');
+  const parsed = source === prefix ? doc : Text.of(source.split('\n'));
+  const tables: IndexedTable[] = [];
+  tableParser.parse(source).iterate({
+    enter(node) {
+      if (node.name !== 'Table') return;
+      const table = indexTable(doc, parsed, node.node);
+      if (table) tables.push(table);
+      return false;
+    }
+  });
   return tables;
 }

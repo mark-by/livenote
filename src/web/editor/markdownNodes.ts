@@ -2,6 +2,8 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { RangeSet, RangeValue } from '@codemirror/state';
 import type { Range, Text, Transaction } from '@codemirror/state';
 import type { Root, RootContent } from 'mdast';
+import { readTables, shiftTable } from './tableIndex';
+import type { IndexedTable } from './tableIndex';
 import type { SourceRange } from './types';
 
 type PreviewNode = Extract<RootContent, { type:
@@ -23,6 +25,7 @@ type MarkdownDocument = MarkdownSpans & {
   readonly definitions: ReadonlyMap<string, string>;
   readonly definitionSource: string;
   readonly paragraphs: RangeSet<Paragraph>;
+  readonly tables: readonly IndexedTable[];
 };
 
 class Paragraph extends RangeValue {
@@ -31,7 +34,6 @@ class Paragraph extends RangeValue {
 }
 const paragraph = new Paragraph();
 const documents = new WeakMap<Text, MarkdownDocument>();
-const localEdits = new WeakMap<Transaction, SourceRange>();
 
 function wikiMatches(source: string, pattern: RegExp, omitEmbeds: boolean): WikiMatch[] {
   const matches: WikiMatch[] = [];
@@ -72,31 +74,45 @@ function collectSpans(tree: Root, source: string): MarkdownSpans {
 const paragraphStart = /^\p{L}/u;
 const blank = /^[ \t]*$/;
 
-function readMarkdown(source: string, doc?: Text): MarkdownDocument {
-  const tree = fromMarkdown(source);
-  const spans = collectSpans(tree, source);
+function readDefinitions(nodes: readonly MarkdownNode[], source: string) {
   const definitions = new Map<string, string>();
   const definitionLines: string[] = [];
-  for (const { node, from, to } of spans.nodes) {
+  for (const { node, from, to } of nodes) {
     if (node.type !== 'definition') continue;
     definitions.set(node.identifier.toUpperCase(), node.url);
     definitionLines.push(source.slice(from, to));
   }
+  return { definitions, definitionSource: definitionLines.join('\n') };
+}
+
+function paragraphRanges(doc: Text, tree: Root): RangeSet<Paragraph> {
   const paragraphs: Range<Paragraph>[] = [];
-  if (doc) for (const node of tree.children) {
-    const start = node.position?.start.offset;
-    const end = node.position?.end.offset;
-    if (node.type !== 'paragraph' || start === undefined || end === undefined) continue;
+  for (const node of tree.children) {
+    if (node.type !== 'paragraph' || !node.position) continue;
+    const { start: { offset: start }, end: { offset: end } } = node.position;
+    if (start === undefined || end === undefined) continue;
     const line = doc.lineAt(start);
-    if (start === line.from && end <= line.to && paragraphStart.test(line.text) && !line.text.includes('\r') &&
-      (line.number === 1 || blank.test(doc.line(line.number - 1).text)) &&
-      (line.number === doc.lines || blank.test(doc.line(line.number + 1).text))) {
+    if (start === line.from && end <= line.to && standaloneParagraph(doc, line.number)) {
       paragraphs.push(paragraph.range(line.from, line.to));
     }
   }
+  return RangeSet.of(paragraphs);
+}
+
+function standaloneParagraph(doc: Text, number: number): boolean {
+  const text = doc.line(number).text;
+  return paragraphStart.test(text) && !text.includes('\r') &&
+    (number === 1 || blank.test(doc.line(number - 1).text)) &&
+    (number === doc.lines || blank.test(doc.line(number + 1).text));
+}
+
+function readMarkdown(source: string, doc?: Text): MarkdownDocument {
+  const tree = fromMarkdown(source);
+  const spans = collectSpans(tree, source);
   return {
     ...spans, slice: doc ? (from, to) => doc.sliceString(from, to) : (from, to) => source.slice(from, to),
-    definitions, definitionSource: definitionLines.join('\n'), paragraphs: RangeSet.of(paragraphs)
+    ...readDefinitions(spans.nodes, source), paragraphs: doc ? paragraphRanges(doc, tree) : RangeSet.empty,
+    tables: doc ? readTables(doc, source) : []
   };
 }
 
@@ -120,7 +136,7 @@ function replaceSpans<T extends SourceRange>(
   return result;
 }
 
-function reparseParagraph(transaction: Transaction, previous: MarkdownDocument): MarkdownDocument | undefined {
+function editedParagraph(transaction: Transaction, paragraphs: RangeSet<Paragraph>): SourceRange | undefined {
   let start = transaction.startState.doc.length;
   let end = 0;
   transaction.changes.iterChangedRanges((from, to) => {
@@ -128,25 +144,36 @@ function reparseParagraph(transaction: Transaction, previous: MarkdownDocument):
     end = Math.max(end, to);
   });
   let range: SourceRange | undefined;
-  previous.paragraphs.between(start, start, (from, to) => {
+  paragraphs.between(start, start, (from, to) => {
     if (from <= start && end <= to) range = { from, to };
   });
+  return range;
+}
+
+function canReparseParagraph(source: string, previous: MarkdownDocument, range: SourceRange): boolean {
+  // HTML может открыть блок, который поглотит следующие таблицы.
+  // Ссылки могут зависеть от определений за пределами абзаца.
+  return paragraphStart.test(source) && !/[\r\n<]/.test(source) &&
+    !previous.slice(range.from, range.to).includes('<') &&
+    !(previous.definitions.size && source.includes('['));
+}
+
+function reparseParagraph(transaction: Transaction, previous: MarkdownDocument): MarkdownDocument | undefined {
+  const range = editedParagraph(transaction, previous.paragraphs);
   if (!range) return;
   const { from, to } = range;
   const doc = transaction.newDoc;
   const delta = doc.length - transaction.startState.doc.length;
   const source = doc.sliceString(from, to + delta);
-  // Ссылки могут зависеть от определений за пределами абзаца.
-  if (!paragraphStart.test(source) || /[\r\n]/.test(source) ||
-    (previous.definitions.size && source.includes('['))) return;
+  if (!canReparseParagraph(source, previous, range)) return;
   const local = collectSpans(fromMarkdown(source), source);
-  localEdits.set(transaction, range);
   const shiftWiki = (span: WikiMatch, offset: number) =>
     offset ? { ...span, from: span.from + offset, to: span.to + offset } : span;
   return {
     ...previous,
     slice: (start, end) => doc.sliceString(start, end),
     paragraphs: previous.paragraphs.map(transaction.changes),
+    tables: delta ? previous.tables.map(table => table.from >= to ? shiftTable(table, delta) : table) : previous.tables,
     nodes: replaceSpans(previous.nodes, local.nodes, from, to, delta, (span, offset) =>
       offset ? { ...span, from: span.from + offset, to: span.to + offset, offset: span.offset + offset } : span),
     wikiLinks: replaceSpans(previous.wikiLinks, local.wikiLinks, from, to, delta, shiftWiki),
@@ -154,13 +181,12 @@ function reparseParagraph(transaction: Transaction, previous: MarkdownDocument):
   };
 }
 
-export function reuseMarkdownDocument(transaction: Transaction): SourceRange | undefined {
-  if (!transaction.docChanged || documents.has(transaction.newDoc)) return localEdits.get(transaction);
+export function reuseMarkdownDocument(transaction: Transaction): void {
+  if (!transaction.docChanged || documents.has(transaction.newDoc)) return;
   const previous = documents.get(transaction.startState.doc);
   if (!previous) return;
   const updated = reparseParagraph(transaction, previous);
   if (updated) documents.set(transaction.newDoc, updated);
-  return localEdits.get(transaction);
 }
 
 export function markdownDocument(doc: Text | string): MarkdownDocument {

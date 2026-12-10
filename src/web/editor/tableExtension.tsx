@@ -10,7 +10,7 @@ import { EditableTable } from './EditableTable';
 import type { TableSource } from './tableSource';
 import { tablePageSize } from './tablePreviewSource';
 import type { TablePreviewSource } from './tablePreviewSource';
-import { reuseTableIndex, tableIndex } from './tableIndex';
+import { markdownDocument, reuseMarkdownDocument } from './markdownNodes';
 
 export const tableLinkHandler = Facet.define<(target: string) => void, ((target: string) => void) | undefined>({
   combine: values => values[0]
@@ -182,12 +182,14 @@ class TableWidget extends WidgetType {
 
 function decorations(state: EditorState, focused: boolean): DecorationSet {
   const marks: Range<Decoration>[] = [];
-  for (const { from, to, preview, data } of tableIndex(state.doc)) {
+  const { tables, definitionSource } = markdownDocument(state.doc);
+  for (const { from, to, preview, data } of tables) {
     if (focused && !state.readOnly && state.selection.ranges.some(selection =>
       selection.from <= to && selection.to >= from)) continue;
     marks.push(Decoration.replace({
       block: true,
-      widget: new TableWidget(preview, from, to, state.doc.sliceString(from, to), data, state.readOnly)
+      widget: new TableWidget({ ...preview, definitions: definitionSource }, from, to,
+        state.doc.sliceString(from, to), data, state.readOnly)
     }).range(from, to));
   }
   return Decoration.set(marks, true);
@@ -202,7 +204,7 @@ const tableField = StateField.define<{ readonly focused: boolean; readonly decor
     }
     if (transaction.docChanged || transaction.selection || focused !== value.focused ||
       transaction.startState.readOnly !== transaction.state.readOnly) {
-      if (transaction.docChanged) reuseTableIndex(transaction);
+      if (transaction.docChanged) reuseMarkdownDocument(transaction);
       return { focused, decorations: decorations(transaction.state, focused) };
     }
     return value;

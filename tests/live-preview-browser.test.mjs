@@ -246,6 +246,19 @@ test('HTML-комментарии остаются видимым текстом
   assert.equal(await page.locator('[data-source]').textContent(), source);
 });
 
+test('Открытие HTML-комментария перед таблицей убирает её предпросмотр', { timeout }, async t => {
+  const table = '| Имя | Число |\n| --- | --- |\n| Один | два |';
+  const page = await fixture(t, `Абзац\n\n${table}`, { pauseIdle: true });
+  const grid = page.getByRole('grid', { name: 'Таблица Markdown' });
+  await expect(grid.getByRole('columnheader', { name: 'Имя' })).toBeVisible();
+
+  await page.getByText('Абзац', { exact: true }).dblclick();
+  await page.keyboard.insertText('<!--');
+
+  await expect(page.locator('[data-source]')).toHaveText(`<!--\n\n${table}`);
+  await expect(grid).toHaveCount(0);
+});
+
 test('Таблица не исчезает и не меняет высоту при быстром возврате вверх', { timeout }, async t => {
   // Arrange: таблица с переносами текста, которую редактор может выгрузить при прокрутке.
   const rows = Array.from({ length: 24 }, (_, index) =>
