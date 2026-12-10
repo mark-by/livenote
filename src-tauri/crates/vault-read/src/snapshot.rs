@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::Serialize;
 
@@ -41,6 +41,8 @@ pub struct VaultTagCount {
 pub struct VaultSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault_root: Option<PathBuf>,
     pub pages: Vec<VaultPageSummary>,
     pub files: Vec<VaultFileSummary>,
     pub folders: Vec<String>,
@@ -110,6 +112,7 @@ pub(crate) fn build(
     tags.sort_by(|a, b| locale_cmp(&a.tag, &b.tag));
     VaultSnapshot {
         vault_name: vault_name.map(str::to_owned),
+        vault_root: None,
         pages,
         files,
         folders: folders.to_vec(),

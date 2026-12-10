@@ -1,6 +1,7 @@
 import type { SVGProps } from 'react';
 import { Button, Dropdown, Label, Tooltip } from '@heroui/react';
 import { EllipsisVertical } from '@gravity-ui/icons';
+import { joinPath } from './vaultPaths';
 
 export type GravityIcon = (props: SVGProps<SVGSVGElement>) => React.JSX.Element;
 
@@ -10,6 +11,23 @@ export async function copyVaultPath(path: string, showError: (message: string) =
   } catch {
     showError('Не удалось скопировать путь к файлу.');
   }
+}
+
+export function copyAbsoluteVaultPath(root: string, path: string, showError: (message: string) => void): Promise<void> {
+  const windows = !root.startsWith('/');
+  const directory = windows ? root.replaceAll('\\', '/') : root;
+  const absolute = directory.endsWith('/') ? directory.concat(path) : joinPath(directory, path);
+  return copyVaultPath(windows ? absolute.replaceAll('/', '\\') : absolute, showError);
+}
+
+export function vaultPathMenuItems(root: string | undefined, Icon?: GravityIcon): React.JSX.Element[] {
+  const actions = [
+    { id: 'copy-path', label: 'Скопировать путь' },
+    ...(root === undefined ? [] : [{ id: 'copy-absolute-path', label: 'Скопировать абсолютный путь' }])
+  ];
+  return actions.map(({ id, label }) => <Dropdown.Item key={id} id={id} textValue={label}>
+    {Icon && <Icon aria-hidden="true" />}<Label>{label}</Label>
+  </Dropdown.Item>);
 }
 
 export function IconButton({ label, icon: Icon, onPress, disabled = false, className = '' }: {

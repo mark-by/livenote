@@ -138,7 +138,8 @@
 }
 .vault-tree { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding: 0 0 0 var(--space-3); list-style: none; }
 .vault-tree--root { padding-left: 0; }
-.vault-tree__file, .vault-tree__folder-row { display: flex; align-items: center; min-width: 0; min-height: calc(var(--spacing) * 9); border-radius: var(--radius-md); }
+.vault-tree__file, .vault-tree__folder-row { display: flex; align-items: center; min-width: 0; min-height: calc(var(--spacing) * 9); }
+.vault-tree__file { border-radius: var(--radius-md); }
 .vault-tree__folder-row[data-selected='true'] { background: var(--default); }
 .vault-root-drop[data-drop-target='true'] .vault-root-select,
 .vault-tree__folder[data-drop-target='true'] > .disclosure > .vault-tree__folder-row { color: var(--accent-soft-foreground); background: var(--accent-soft); }

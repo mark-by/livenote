@@ -122,7 +122,10 @@ impl State {
     }
 
     pub(crate) fn snapshot(&self) -> VaultSnapshot {
-        self.projection.snapshot(Some(&self.name))
+        VaultSnapshot {
+            vault_root: Some(self.files.root().to_path_buf()),
+            ..self.projection.snapshot(Some(&self.name))
+        }
     }
 
     pub(crate) fn require(&self, path: &str) -> Result<&ParsedDocument, ApiError> {

@@ -116,7 +116,7 @@ export class VaultStore implements PageStore {
     const documents = [...this.pages.values()].map(item => item.document).sort((a, b) => a.path.localeCompare(b.path));
     const pages = documents.filter(d => d.path.endsWith('.md')).map(d => ({ id: d.path, title: d.page.title, revision: d.page.revision, createdAt: d.page.createdAt, updatedAt: d.page.updatedAt, path: d.path, aliases: d.aliases, tags: d.tags }));
     const tags = new Map<string, number>(); for (const page of pages) for (const tag of page.tags) tags.set(tag, (tags.get(tag) ?? 0) + 1);
-    const snapshot: VaultSnapshot & { vaultName: string } = { vaultName: basename(this.files.root) || this.files.root, pages, files: documents.map(d => ({ path: d.path, title: d.page.title, version: d.version, revision: d.page.revision, kind: diagramFormat(d.path) ?? 'markdown' })),
+    const snapshot: VaultSnapshot = { vaultName: basename(this.files.root) || this.files.root, vaultRoot: this.files.root, pages, files: documents.map(d => ({ path: d.path, title: d.page.title, version: d.version, revision: d.page.revision, kind: diagramFormat(d.path) ?? 'markdown' })),
       folders: this.folders, treeVersion: this.treeVersion(), tags: [...tags].map(([tag, count]) => ({ tag, count })).sort((a, b) => a.tag.localeCompare(b.tag)), problems: this.problems };
     return snapshot;
   }

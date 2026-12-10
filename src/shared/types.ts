@@ -351,6 +351,7 @@ export interface VaultDocument {
 
 export interface VaultSnapshot {
   readonly vaultName?: string;
+  readonly vaultRoot?: string;
   pages: VaultPageSummary[];
   files: Array<{ path: string; kind: 'markdown' | DiagramFormat; title: string; version: string; revision: number }>;
   folders: string[];

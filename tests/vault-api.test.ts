@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
@@ -24,7 +24,7 @@ before(async () => {
   server = await new Promise<Server>((resolve, reject) => { const listener = running.app.listen(4360, '127.0.0.1', () => resolve(listener)); listener.once('error', reject); });
 });
 after(async () => { server?.closeAllConnections(); if (server) await new Promise<void>(resolve => server.close(() => resolve())); await running?.close(); if (root) rmSync(root, { recursive: true, force: true }); });
-interface ResponseBody { page?: { id: string; revision: number }; document?: VaultDocument; error?: { code: string; details?: { reason?: string; currentVersion?: string } }; snapshot?: { treeVersion: string; folders: string[] }; }
+interface ResponseBody { vaultRoot?: string; vaultName?: string; page?: { id: string; revision: number }; document?: VaultDocument; error?: { code: string; details?: { reason?: string; currentVersion?: string } }; snapshot?: { treeVersion: string; folders: string[] }; }
 async function api(path: string, method = 'GET', body?: unknown, expected = 200): Promise<ResponseBody> {
   const response = await fetch(base + '/api' + path, { method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const text = await response.text(); assert.equal(response.status, expected, text); return text ? JSON.parse(text) : {};
@@ -34,6 +34,12 @@ async function document(id: string): Promise<VaultDocument> { const result = awa
 async function create(title: string, path: string, source = '') { const result = await api('/pages', 'POST', { title, path, source }); assert.ok(result.page); return result.page; }
 const tokens = (d: VaultDocument) => ({ expectedRevision: d.page.revision, expectedVersion: d.version });
 async function save(d: VaultDocument, source: string) { const result = await api(route(d.path) + '/document', 'PUT', { ...tokens(d), source }); assert.ok(result.document); return result.document; }
+
+test('HTTP vault snapshot exposes the canonical vault root', async () => {
+  const snapshot = await api('/vault');
+  assert.equal(snapshot.vaultRoot, realpathSync(join(root, 'vault')));
+  assert.equal(snapshot.vaultName, 'vault');
+});
 
 test('HTTP deletion removes document and unused diagram files without creating trash', async () => {
   // Arrange: документ владеет единственной вставкой схемы.

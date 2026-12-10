@@ -47,6 +47,37 @@ async fn service(root: &Path) -> Service {
 }
 
 #[tokio::test]
+async fn vault_snapshot_exposes_each_canonical_root() {
+    let startup = tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let selected = tempdir().unwrap_or_else(|error| panic!("{error}"));
+    let service = service(startup.path()).await;
+    let descriptor = service
+        .open_selected(selected.path().to_owned())
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    let id = descriptor
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("Ожидался идентификатор Vault"));
+    for (scope, root) in [
+        (Scope::Default, startup.path()),
+        (Scope::Vault(id), selected.path()),
+    ] {
+        let response = service
+            .call("get_vault", json!({}), scope)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let Output::Json(snapshot) = response else {
+            panic!("Ожидался JSON снимка");
+        };
+        let canonical = root
+            .canonicalize()
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(snapshot["vaultRoot"], json!(canonical));
+    }
+}
+
+#[tokio::test]
 async fn registry_reads_startup_vault_while_selected_vault_open_is_paused() {
     // Arrange: записываем заметку в первый Vault и задерживаем открытие второго.
     let startup = tempdir().unwrap_or_else(|error| panic!("{error}"));

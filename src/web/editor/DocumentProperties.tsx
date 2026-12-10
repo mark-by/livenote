@@ -10,6 +10,7 @@ import type { EditableValue, Properties, Property, PropertyEdit } from './frontm
 type ValueType = 'text' | 'number' | 'flag' | 'tags';
 const types = { text: 'Текст', number: 'Число', flag: 'Флажок', tags: 'Теги' } as const;
 const rowLayout = 'grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @lg:grid-cols-[11rem_minmax(0,1fr)_auto]';
+const propertyLabel = 'break-all px-2 py-1 text-sm font-medium text-muted';
 
 function nameError(name: string, used: readonly string[]): string {
   return used.includes(name.trim()) ? 'Свойство с таким именем уже есть' : '';
@@ -80,9 +81,10 @@ function AddProperty({ used, onAdd, onCancel }: {
 function Tags({ tags, onChange, readOnly }: { readonly tags: readonly string[]; readonly onChange: (tags: readonly string[]) => void; readonly readOnly: boolean }) {
   const [text, setText] = useState<string | null>(null);
   return <div className="flex flex-wrap items-center gap-2">
-    {[...new Set(tags)].map(tag => <Chip key={tag} variant="secondary">
+    {[...new Set(tags)].map(tag => <Chip key={tag} variant="tertiary">
       <Chip.Label>{tag}</Chip.Label>
-      {!readOnly && <CloseButton aria-label={`Удалить тег ${tag}`} onPress={() => onChange(tags.filter(value => value !== tag))} />}
+      {!readOnly && <CloseButton className="bg-transparent data-[hovered=true]:bg-default-hover"
+        aria-label={`Удалить тег ${tag}`} onPress={() => onChange(tags.filter(value => value !== tag))} />}
     </Chip>)}
     {!readOnly && (text === null ?
       <Button size="sm" variant="ghost" isIconOnly aria-label="Добавить тег" onPress={() => setText('')}><Plus /></Button> :
@@ -144,9 +146,9 @@ function PropertyRow({ property, rows, onEdit, locked }: {
   };
   return <div className={rowLayout}>
     <div className="col-start-1 row-start-1 min-w-0">
-      {!canRename ? <span className="block break-all px-2 text-sm text-muted">{name}</span> :
+      {!canRename ? <span className={propertyLabel}>{name}</span> :
         rename === null ? <Button variant="ghost" size="sm" fullWidth aria-label={`Переименовать ${name}`}
-          className="h-auto min-h-8 min-w-0 max-w-full justify-start whitespace-normal break-all px-2 py-1 text-left text-muted"
+          className={`h-auto min-h-8 min-w-0 max-w-full justify-start whitespace-normal text-left ${propertyLabel}`}
           onPress={() => setRename(name)}>{name}</Button> :
           <div>
             <Input aria-label="Новое имя свойства" autoFocus fullWidth className="min-w-0 max-w-full"
@@ -187,7 +189,7 @@ export function DocumentProperties({ properties, locked, onEdit, onHistory, onSa
   readonly onSave: () => void;
 }) {
   const [adding, setAdding] = useState(false);
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   function keyboard(event: KeyboardEvent) {
     if (locked || !(event.metaKey || event.ctrlKey)) return;
     if (event.key.toLowerCase() === 's') {

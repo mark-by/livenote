@@ -45,16 +45,24 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-function markdown(canvas: Parameters<NonNullable<Story['play']>>[0]['canvas']) {
+type PlayContext = Parameters<NonNullable<Story['play']>>[0];
+
+function markdown(canvas: PlayContext['canvas']) {
   return canvas.getByLabelText('Исходник Markdown').textContent;
+}
+
+async function openProperties({ canvas, userEvent }: PlayContext) {
+  await userEvent.click(await canvas.findByRole('button', { name: 'Свойства' }));
 }
 
 const undoKey = () => /Mac|iPhone|iPad/.test(navigator.platform) ? '{Meta>}z{/Meta}' : '{Control>}z{/Control}';
 
 export const Properties: Story = {
   name: 'Свойства в заметке',
-  play: async ({ canvas, userEvent }) => {
-    await userEvent.click(canvas.getByRole('button', { name: 'Удалить тег api' }));
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    await openProperties(context);
+    await userEvent.click(await canvas.findByRole('button', { name: 'Удалить тег api' }));
     await expect(canvas.queryByRole('button', { name: 'Удалить тег api' })).not.toBeInTheDocument();
     await expect(markdown(canvas)).toBe(sample(yaml.replace('[api, confluence]', '["confluence"]')));
     canvas.getByRole('textbox', { name: 'Текст заметки' }).focus();
@@ -69,11 +77,13 @@ export const Empty: Story = {
   args: { initialSource: '# Новая заметка\n' },
   play: async ({ canvas, userEvent }) => {
     await userEvent.click(await canvas.findByRole('button', { name: 'Добавить свойство' }));
+    await expect(await canvas.findByRole('button', { name: 'Свойства' })).toHaveAttribute('aria-expanded', 'true');
     await userEvent.type(canvas.getByRole('combobox', { name: 'Имя свойства' }), 'owner');
     await userEvent.type(canvas.getByRole('textbox', { name: 'Значение' }), 'Команда API');
     await userEvent.click(canvas.getByRole('button', { name: /^Добавить$/ }));
     await expect(await canvas.findByRole('textbox', { name: 'Значение owner' })).toHaveValue('Команда API');
     await expect(markdown(canvas)).toBe('---\nowner: "Команда API"\n---\n\n# Новая заметка\n');
+    await expect(canvas.getByRole('button', { name: 'Свойства' })).toHaveAttribute('aria-expanded', 'true');
   },
 };
 
@@ -96,7 +106,9 @@ export const Narrow: Story = {
 export const AddFlag: Story = {
   name: 'Флажок в форме добавления свойства',
   args: { theme: 'dark' },
-  play: async ({ canvas, userEvent }) => {
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    await openProperties(context);
     await userEvent.click(await canvas.findByRole('button', { name: 'Добавить свойство' }));
     const type = canvas.getByRole('button', { name: /Тип/ });
     await userEvent.click(type);
@@ -119,7 +131,9 @@ export const AddFlag: Story = {
 export const HoverPropertyName: Story = {
   name: 'Подсветка имени свойства при наведении',
   args: { theme: 'dark' },
-  play: async ({ canvas, userEvent }) => {
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    await openProperties(context);
     const name = await canvas.findByRole('button', { name: 'Переименовать confluence_version' });
     await userEvent.hover(name);
     const text = document.createRange();
@@ -151,12 +165,15 @@ export const HoverPropertyName: Story = {
 export const RowActions: Story = {
   name: 'Меню строки',
   args: { theme: 'dark' },
-  play: async ({ canvas, userEvent }) => {
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    await openProperties(context);
     const actions = (key: string) => canvas.getByRole('button', { name: `Действия: ${key}` });
     const choose = async (key: string, item: string) => {
       await userEvent.click(actions(key));
       await userEvent.click(await screen.findByRole('menuitem', { name: item }));
     };
+    await canvas.findByRole('button', { name: 'Действия: confluence_space' });
     await choose('confluence_space', 'Переименовать');
     const name = canvas.getByRole('textbox', { name: 'Новое имя свойства' });
     await userEvent.clear(name);
@@ -182,8 +199,10 @@ export const RowActions: Story = {
 export const UnsupportedYaml: Story = {
   name: 'Неподдерживаемое поле',
   args: { initialSource: sample(yaml + 'original_confluence_page_id: null\naliases: [История изменений]\n') },
-  play: async ({ canvas, userEvent }) => {
-    await expect(await canvas.findByText('null', { exact: true })).toBeVisible();
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    await openProperties(context);
+    await waitFor(() => expect(canvas.getByText('null', { exact: true })).toBeVisible());
     await userEvent.click(canvas.getByRole('button', { name: 'Действия: original_confluence_page_id' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Удалить свойство' }));
     await expect(markdown(canvas)).toBe(sample(yaml + 'aliases: [История изменений]\n'));
@@ -195,7 +214,9 @@ export const UnsupportedYaml: Story = {
 export const RenameOnBlur: Story = {
   name: 'Переименование по нажатию на имя',
   args: { theme: 'dark' },
-  play: async ({ canvas, userEvent }) => {
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    await openProperties(context);
     await userEvent.click(await canvas.findByRole('button', { name: 'Переименовать confluence_url' }));
     const name = canvas.getByRole('textbox', { name: 'Новое имя свойства' });
     await expect(name).toHaveFocus();
@@ -221,12 +242,14 @@ export const RenameOnBlur: Story = {
 export const BodyEditing: Story = {
   name: 'Редактирование текста после свойств',
   play: async ({ canvas, userEvent }) => {
-    await canvas.findByRole('button', { name: 'Свойства' });
+    const properties = await canvas.findByRole('button', { name: 'Свойства' });
+    await expect(properties).toHaveAttribute('aria-expanded', 'false');
     const editor = canvas.getByRole('textbox', { name: 'Текст заметки' });
     editor.focus();
     await userEvent.keyboard(/Mac|iPhone|iPad/.test(navigator.platform) ? '{Meta>}{ArrowUp}{/Meta}' : '{Control>}{Home}{/Control}');
     await userEvent.keyboard('Body');
     await expect(markdown(canvas)).toBe(`---\n${yaml}---\nBody\n${body}`);
+    await expect(canvas.getByRole('button', { name: 'Свойства' })).toHaveAttribute('aria-expanded', 'false');
   },
 };
 
@@ -234,7 +257,7 @@ export const PropertiesOnly: Story = {
   name: 'Первый текст после свойств',
   args: { initialSource: '---\ntitle: Note\n---' },
   play: async ({ canvas, canvasElement, userEvent }) => {
-    await canvas.findByRole('textbox', { name: 'Значение title' });
+    await canvas.findByRole('button', { name: 'Свойства' });
     const line = canvasElement.querySelector('.cm-line');
     if (!(line instanceof HTMLElement)) throw new Error('Нет строки для первого абзаца');
     await userEvent.click(line);
@@ -256,7 +279,9 @@ export const InvalidYaml: Story = {
 export const Locked: Story = {
   name: 'Документ заблокирован',
   args: { readOnly: true },
-  play: async ({ canvas }) => {
+  play: async (context) => {
+    const { canvas } = context;
+    await openProperties(context);
     await expect(await canvas.findByRole('textbox', { name: 'Значение title' })).toHaveAttribute('readonly');
     await expect(canvas.queryByRole('button', { name: 'Удалить тег api' })).not.toBeInTheDocument();
     await expect(canvas.queryByRole('button', { name: 'Добавить свойство' })).not.toBeInTheDocument();

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { CloseButton, Dropdown, Label, Tabs } from '@heroui/react';
 import { ArrowLeft, ArrowRight } from '@gravity-ui/icons';
-import { copyVaultPath, IconButton } from './VaultControls';
+import { copyAbsoluteVaultPath, copyVaultPath, IconButton, vaultPathMenuItems } from './VaultControls';
 import type { VaultWorkspace } from './useVaultWorkspace';
 
 export function VaultDocumentTabs({ workspace, treeToggle, mainMenu }: {
@@ -35,6 +35,9 @@ export function VaultDocumentTabs({ workspace, treeToggle, mainMenu }: {
       case 'split-down': workspace.splitTab(id, 'down'); break;
       case 'copy-path':
         void copyVaultPath(id, workspace.showError);
+        break;
+      case 'copy-absolute-path':
+        if (snapshot.vaultRoot !== undefined) void copyAbsoluteVaultPath(snapshot.vaultRoot, id, workspace.showError);
         break;
     }
   };
@@ -96,7 +99,7 @@ export function VaultDocumentTabs({ workspace, treeToggle, mainMenu }: {
         <Dropdown.Item id="close-right" textValue="Закрыть все справа" isDisabled={contextIndex >= openTabs.length - 1}><Label>Закрыть все справа</Label></Dropdown.Item>
         <Dropdown.Item id="split-right" textValue="Split Right"><Label>Split Right</Label></Dropdown.Item>
         <Dropdown.Item id="split-down" textValue="Split Down"><Label>Split Down</Label></Dropdown.Item>
-        <Dropdown.Item id="copy-path" textValue="Скопировать путь"><Label>Скопировать путь</Label></Dropdown.Item>
+        {vaultPathMenuItems(snapshot.vaultRoot)}
       </Dropdown.Menu></Dropdown.Popover>
     </Dropdown>
   </div>;

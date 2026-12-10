@@ -5,7 +5,7 @@ import type { VaultSearchHit } from '../../shared/types';
 import type { VaultWorkspace } from './useVaultWorkspace';
 import type { VaultFileEntry } from './vaultPaths';
 import { fileName, fileStem, formatForPath, joinPath, parentPath } from './vaultPaths';
-import { copyVaultPath } from './VaultControls';
+import { copyAbsoluteVaultPath, copyVaultPath, vaultPathMenuItems } from './VaultControls';
 
 interface FolderNode {
   readonly name: string;
@@ -128,6 +128,8 @@ export function VaultSidebar({ workspace, expandedFolders, setFoldersExpanded, o
       setEditing({ ...item, name: item.kind === 'file' ? fileStem(item.path) : fileName(item.path), error: null });
     } else if (actionId === 'copy-path' && item.kind === 'file') {
       void copyVaultPath(item.path, workspace.showError);
+    } else if (actionId === 'copy-absolute-path' && item.kind === 'file' && snapshot.vaultRoot !== undefined) {
+      void copyAbsoluteVaultPath(snapshot.vaultRoot, item.path, workspace.showError);
     } else if (item.kind === 'file') onFileAction(actionId, item.path);
     else onFolderAction(actionId, item.path);
   };
@@ -200,7 +202,7 @@ export function VaultSidebar({ workspace, expandedFolders, setFoldersExpanded, o
         </Dropdown.SubmenuTrigger>
         <Dropdown.Item id="rename" textValue="Переименовать"><Pencil aria-hidden="true" /><Label>Переименовать</Label></Dropdown.Item>
         <Dropdown.Item id="move" textValue="Переместить"><ArrowRightToSquare aria-hidden="true" /><Label>Переместить</Label></Dropdown.Item>
-        {menu?.kind === 'file' && <Dropdown.Item id="copy-path" textValue="Скопировать путь"><Copy aria-hidden="true" /><Label>Скопировать путь</Label></Dropdown.Item>}
+        {menu?.kind === 'file' && vaultPathMenuItems(snapshot.vaultRoot, Copy)}
         {menu?.kind === 'folder' && <Dropdown.Item id="binding" textValue="Привязка"><Link aria-hidden="true" /><Label>Привязка</Label></Dropdown.Item>}
         <Dropdown.Item id="delete" textValue="Удалить" variant="danger"><TrashBin aria-hidden="true" /><Label>Удалить</Label></Dropdown.Item>
       </Dropdown.Menu></Dropdown.Popover>
@@ -260,11 +262,11 @@ function FolderView({ folder, root = false, ...props }: TreeProps & { readonly f
   if (root) return content;
   const item: TreeItem = { kind: 'folder', path: folder.path };
   return <li className="vault-tree__folder" {...props.dropProps(folder.path)}><Disclosure isExpanded={expanded} onExpandedChange={value => props.setFoldersExpanded([folder.path], value)}>
-    <div className="vault-tree__folder-row" data-selected={props.selectedFolder === folder.path ? 'true' : undefined}
+    <div className="vault-tree__folder-row rounded-(--radius)" data-selected={props.selectedFolder === folder.path ? 'true' : undefined}
       draggable={props.editing?.path !== folder.path} onDragStart={(event) => props.drag(event, item)} onDragEnd={props.endDrag}
       onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); props.context(item, event.clientX, event.clientY); }}>
-      <Disclosure.Heading>{props.editing?.path === folder.path ? name(item, folder.name) : <Disclosure.Trigger className="vault-tree__folder-trigger" onPress={() => props.action('select', item)}>
-        <Disclosure.Indicator /><Folder aria-hidden="true" /><span>{folder.name}</span>
+      <Disclosure.Heading>{props.editing?.path === folder.path ? name(item, folder.name) : <Disclosure.Trigger className="vault-tree__folder-trigger rounded-(--radius)" onPress={() => props.action('select', item)}>
+        <Disclosure.Indicator /><Folder aria-hidden="true" /><span className="font-bold">{folder.name}</span>
       </Disclosure.Trigger>}</Disclosure.Heading>
     </div><Disclosure.Content>{content}</Disclosure.Content>
   </Disclosure></li>;

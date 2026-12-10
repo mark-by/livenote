@@ -1,9 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { copyAbsoluteVaultPath } from '../src/web/vault/VaultControls.tsx';
 import {
   appendInlineTag, insertBlockAt, mermaidFence, nextAssetPath, relativeVaultPath,
   remapPath, resolveDiagramAsset, resolveVaultPath
 } from '../src/web/vault/vaultPaths.ts';
+
+test('absolute vault paths preserve platform separators and relative file identity', async t => {
+  const writes = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async value => { writes.push(value); } } }
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'navigator', previous);
+    else delete globalThis.navigator;
+  });
+  const fail = message => assert.fail(message);
+  await copyAbsoluteVaultPath('/tmp/vault', 'templates/a.md', fail);
+  await copyAbsoluteVaultPath('C:\\Users\\me\\Vault\\', 'templates/a.md', fail);
+  assert.deepEqual(writes, ['/tmp/vault/templates/a.md', 'C:\\Users\\me\\Vault\\templates\\a.md']);
+});
 
 test('relative diagram destinations stay inside the vault and round-trip', () => {
   const document = 'Работа/Заметки/Приёмка.md';

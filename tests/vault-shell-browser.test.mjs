@@ -1,6 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { chromium, expect, webkit } from 'playwright/test';
 
 const base = process.env.LIVENOTE_TEST_URL;
@@ -30,7 +31,7 @@ const tokens = (document) => ({ expectedRevision: document.page.revision, expect
 const getDocument = async (id) => (await api(`/pages/${encodeURIComponent(id)}/document`)).document;
 const documentRoute = /\/api\/(?:vaults\/[^/]+\/)?pages\/[^/]+\/document$/;
 
-async function fixture(t, source = '# Заголовок\n\nТекст заметки с **акцентом** и #тег.\n\n- первый пункт\n- второй пункт\n\n> Цитата.\n', { mermaidTheme, additionalFile, macTitlebar, platform } = {}) {
+async function fixture(t, source = '# Заголовок\n\nТекст заметки с **акцентом** и #тег.\n\n- первый пункт\n- второй пункт\n\n> Цитата.\n', { mermaidTheme, additionalFile, rootFile = false, macTitlebar, platform } = {}) {
   const suffix = `shell-${Date.now()}-${sequence++}`;
   const id = `Fixtures/${suffix}/${suffix}.md`;
   await api('/pages', 'POST', { title: suffix, path: id, source });
@@ -38,6 +39,7 @@ async function fixture(t, source = '# Заголовок\n\nТекст заме�
     const file = { title: additionalFile, path: `Fixtures/${suffix}/${additionalFile}.md`, source: '# Заметка' };
     await api('/pages', 'POST', file);
   }
+  if (rootFile) await api('/pages', 'POST', { title: `Корень ${suffix}`, path: `Корень ${suffix}.md`, source: '# Заметка' });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   if (mermaidTheme) {
     await context.addInitScript((theme) => localStorage.setItem('livenote_mermaid_theme', theme), mermaidTheme);
@@ -155,6 +157,10 @@ test('Свойства сохраняются в исходнике заметк
   const header = '\uFEFF---\r\n# Сохранить комментарий\r\ntitle: Original\r\ntags: [api]\r\naliases: [old]\r\n---\r\n\r\n';
   const source = header + body;
   const { page, id, suffix } = await fixture(t, source, { platform: 'Win32' });
+  const properties = page.getByRole('button', { name: 'Свойства', exact: true });
+  await expect(properties).toHaveAttribute('aria-expanded', 'false');
+  await properties.click();
+  await expect(page.getByText('tags', { exact: true })).toHaveCSS('box-shadow', 'none');
   const title = page.getByRole('textbox', { name: 'Значение title' });
   await title.fill('New');
   await title.press('Control+s');
@@ -617,12 +623,16 @@ test('Контекстное меню вкладки копирует путь �
 
   // Assert: буфер содержит путь вместе с папкой и расширением.
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(id);
+  await documentTab(page, suffix).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Скопировать абсолютный путь', exact: true }).click({ timeout: 3_000 });
+  const { vaultRoot } = await api('/vault');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(join(vaultRoot, id));
 });
 
 test('Меню файла в дереве копирует путь без открытой вкладки', { timeout: tabsTimeout }, async t => {
   // Arrange: создаём второй файл до запуска интерфейса и заполняем буфер.
   const title = 'Заметка без вкладки';
-  const { page, suffix } = await fixture(t, undefined, { additionalFile: title });
+  const { page, suffix } = await fixture(t, undefined, { additionalFile: title, rootFile: true });
   const path = `Fixtures/${suffix}/${title}.md`;
   await allowImageClipboard(page);
   await expect(page.locator('[data-vault-tab]').filter({ hasText: title })).toHaveCount(0);
@@ -638,6 +648,11 @@ test('Меню файла в дереве копирует путь без от�
 
   // Assert: в буфере путь от корня хранилища, включая расширение.
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(path);
+  const rootTitle = `Корень ${suffix}`;
+  await page.getByRole('button', { name: rootTitle, exact: true }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Скопировать абсолютный путь', exact: true }).click({ timeout: 3_000 });
+  const { vaultRoot } = await api('/vault');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(join(vaultRoot, `${rootTitle}.md`));
 });
 
 async function insert(page, format) {
