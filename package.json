@@ -16,7 +16,8 @@
     "dev:web": "vite",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "storybook": "storybook dev -p 6006",
-    "build-storybook": "storybook build"
+    "build-storybook": "storybook build",
+    "doctor": "npx react-doctor@latest"
   },
   "dependencies": {
     "@gravity-ui/icons": "^2.4.0",
@@ -65,8 +66,11 @@
     "msw": "^3.0.7",
     "msw-storybook-addon": "^3.0.3",
     "react": "^19.2.0",
+    "react-doctor": "^0.9.23",
     "react-dom": "^19.2.0",
+    "react-grab": "^0.2.0",
     "react-markdown": "^10.1.0",
+    "react-scan": "^0.5.7",
     "remark-gfm": "^4.0.1",
     "storybook": "^10.6.9",
     "tailwindcss": "^4.3.5",

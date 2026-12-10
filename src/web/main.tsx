@@ -8,6 +8,11 @@ import './heroui.css';
 import './styles.css';
 import './vault.css';
 
+if (import.meta.env.DEV) {
+  void import('react-grab');
+  void import('react-scan');
+}
+
 const container = document.getElementById('root');
 if (container === null) {
   throw new Error('Не найден корневой элемент #root');
